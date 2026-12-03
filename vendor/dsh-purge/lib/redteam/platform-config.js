@@ -339,6 +339,7 @@ export function platformSummary(root) {
       sep,
     },
     toolkitDir: toolkit,
+    defaultToolkitDir: defaultToolkitDir(root),
     toolkitExists: existsSync(toolkit),
     nucleiTemplatesDir: nuclei,
     tools: {
@@ -351,8 +352,8 @@ export function platformSummary(root) {
     hint: adapt.kali
       ? "已检测到 Kali。系统包按发行版文件名认：impacket-secretsdump、httpx-toolkit（不把 Python 的 /usr/bin/httpx 当成扫描器）。fscan、gogo、suo5、frp、chisel、dnsx、subfinder、ksubdomain 不是 Kali 自带命令，没放进 /usr/bin 或 ~/go/bin 就会显示未找到。"
       : (win
-        ? "当前按 Windows 适配：在 Kali 虚拟机里跑，或在本页手填工具路径 / 选整包文件夹自动分配。出网代理见下方「出网状态」。"
-        : "当前按 Linux 适配：用 setup.sh 安装工具包，或在本页手填路径 / 选整包文件夹自动分配。出网代理见下方「出网状态」。"),
+        ? "当前按 Windows 适配：在 Kali 虚拟机里跑，或在本页填安装路径后点「自动分配」自动下载安装。出网代理见下方「出网状态」。"
+        : "当前按 Linux 适配：用 setup.sh 安装工具包，或在本页填安装路径后点「自动分配」自动下载安装。出网代理见下方「出网状态」。"),
     egress: {
       http_proxy: process.env.HTTP_PROXY || process.env.http_proxy || '',
       https_proxy: process.env.HTTPS_PROXY || process.env.https_proxy || '',
@@ -566,7 +567,7 @@ export function envAdaptStatus(root) {
   } else {
     ready = false
     reason = 'need-config'
-    message = "未检测到 Kali，且工具尚未配置。打开 dsh-purge → 环境适配，填写路径或选整包文件夹自动分配；也可以确认「暂时跳过」，继续对话。"
+    message = "未检测到 Kali，且工具尚未配置。打开 dsh-purge → 环境适配，填安装路径后点「自动分配」自动下载安装；也可以确认「暂时跳过」，继续对话。"
   }
 
   return {

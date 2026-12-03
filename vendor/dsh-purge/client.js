@@ -6502,6 +6502,7 @@ body[data-ds-dark-theme] .rt-scope-testing,.dshp-dock[data-theme="dusk"] .rt-sco
       const [msg, setMsg] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
       const [folderPath, setFolderPath] = React.useState('')
+      const [job, setJob] = React.useState(null)
 
       const applyDraftFrom = (r) => {
         const c = (r && r.config) || {}
@@ -6528,6 +6529,56 @@ body[data-ds-dark-theme] .rt-scope-testing,.dshp-dock[data-theme="dusk"] .rt-sco
       }
       React.useEffect(load, [refreshKey])
 
+      /* 安装是后台任务：点完先拿 job，再轮询状态，不占住 120s 的 API 超时。 */
+      React.useEffect(() => {
+        if (!job || job.state !== 'running') return undefined
+        let alive = true
+        let timer = null
+        const tick = () => {
+          api({ op: 'platformToolkitInstallStatus' }).then((r) => {
+            if (!alive) return
+            const next = r && r.job
+            if (next) setJob(next)
+            if (!next || next.state === 'running') timer = setTimeout(tick, 1200)
+          }, () => { if (alive) timer = setTimeout(tick, 2500) })
+        }
+        timer = setTimeout(tick, 500)
+        return () => { alive = false; if (timer) clearTimeout(timer) }
+      }, [job && job.state])
+
+      /* 任务结束：拉最新摘要，刷新“工具 N/15”和下方路径表。 */
+      React.useEffect(() => {
+        if (!job || job.state === 'running') return
+        const done = job
+        setBusy(false)
+        api({ op: 'platformConfigGet' }).then((r) => {
+          if (r && r.ok !== false) { setData(r); applyDraftFrom(r); setErr(null) }
+          if (done.state === 'failed') {
+            setMsg({ err: done.error || '工具安装失败' })
+            return
+          }
+          const count = (state) => (done.tools || []).filter((t) => t.state === state).length
+          const foundNow = (r && r.tools && r.tools.found) || 0
+          const totalNow = (r && r.tools && r.tools.total) || 0
+          setMsg({
+            ok: '安装结束：新增 ' + count('installed') + '，已有 ' + count('existing')
+              + '，需手动 ' + count('manual') + '，失败 ' + count('failed')
+              + '。当前可用 ' + foundNow + '/' + totalNow,
+          })
+        }, (e) => setMsg({ err: String((e && e.message) || e) }))
+      }, [job && job.state])
+
+      /* 面板重新打开时，接着显示后台仍在跑的安装任务。 */
+      React.useEffect(() => {
+        let alive = true
+        api({ op: 'platformToolkitInstallStatus' }).then((r) => {
+          if (!alive) return
+          const running = r && r.job && r.job.state === 'running' ? r.job : null
+          if (running) { setJob(running); setBusy(true); setMsg({ ok: '已有工具安装任务在后台运行，继续显示进度…' }) }
+        }, () => {})
+        return () => { alive = false }
+      }, [])
+
       const save = () => {
         if (!draft) return
         setBusy(true); setMsg(null)
@@ -6552,18 +6603,26 @@ body[data-ds-dark-theme] .rt-scope-testing,.dshp-dock[data-theme="dusk"] .rt-sco
       }
 
       const assignFolder = () => {
-        const dir = String(folderPath || (draft && draft.toolkitDir) || '').trim()
-        if (!dir) { setMsg({ err: '请先填写工具所在文件夹路径' }); return }
-        setBusy(true); setMsg(null)
-        api({ op: 'platformAssignToolkit', dir }).then((r) => {
-          setBusy(false)
-          if (!r || r.ok === false) { setMsg({ err: (r && r.error) || '自动分配失败' }); return }
-          setData(r)
-          applyDraftFrom(r)
-          setMsg({
-            ok: '已从文件夹分配 ' + (r.assignedCount || 0) + ' 个工具'
-              + (r.nucleiTemplatesDir ? '，并识别 nuclei-templates' : ''),
-          })
+        if (busy || (job && job.state === 'running')) return
+        /* 留空时优先沿用已保存的 toolkitDir，没有才交给服务端走默认工具箱。 */
+        const dir = String(folderPath || '').trim() || String((draft && draft.toolkitDir) || '').trim()
+        setBusy(true); setJob(null)
+        setMsg({ ok: '正在准备安装到 ' + (dir || defaultToolkit) + '：已有工具会保留，缺的从官方发布页下载并校验 SHA-256。' })
+        api({ op: 'platformInstallToolkit', dir }).then((r) => {
+          if (!r || r.ok === false) {
+            setBusy(false)
+            if (r && r.job && r.job.state === 'running') {
+              setJob(r.job)
+              setMsg({ ok: '已有安装任务在运行，继续显示进度…' })
+              return
+            }
+            setMsg({ err: (r && r.error) || '自动安装失败' })
+            return
+          }
+          const started = r.job || null
+          setJob(started)
+          if (!started || started.state !== 'running') setBusy(false)
+          setMsg({ ok: '安装任务已启动：下载 → 校验 SHA-256 → 解压 → 写入配置。' })
         }, (e) => { setBusy(false); setMsg({ err: String((e && e.message) || e) }) })
       }
 
@@ -6574,8 +6633,17 @@ body[data-ds-dark-theme] .rt-scope-testing,.dshp-dock[data-theme="dusk"] .rt-sco
       const adapt = (data && data.adapt) || {}
       const tools = (data && data.tools && data.tools.items) || []
       const found = tools.filter((t) => t.path).length
-      const defaultToolkit = (data && data.toolkitDir) || '$DSH_HOME/redteam/toolkit'
+      const defaultToolkit = (data && data.defaultToolkitDir) || (data && data.toolkitDir) || '$DSH_HOME/redteam/toolkit'
       const defaultNuclei = (data && data.nucleiTemplatesDir) || (defaultToolkit + '/nuclei-templates')
+      const TOOL_STATE_LABEL = { checking: '检查', existing: '已有', downloading: '下载中', extracting: '解压中', installing: '安装中', installed: '已安装', manual: '需手动', failed: '失败' }
+      const fmtBytes = (n) => {
+        const v = Number(n) || 0
+        if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB'
+        if (v >= 1024) return Math.round(v / 1024) + ' KB'
+        return v ? v + ' B' : ''
+      }
+      const jobRows = (job && job.tools) || []
+      const jobRunning = !!(job && job.state === 'running')
 
       return h('div', { className: 'rt-main' },
         h('div', { className: 'rt-toolbar' },
@@ -6595,21 +6663,43 @@ body[data-ds-dark-theme] .rt-scope-testing,.dshp-dock[data-theme="dusk"] .rt-sco
           adapt.message
             || '均可选填：留空则用默认路径/自动查找。填了的覆盖默认。密钥类只在需要测绘/反弹时才填。'),
         h('div', { className: 'rt-card', style: { margin: '0 0 8px', fontSize: 12, lineHeight: 1.6 } },
-          h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '整包文件夹 → 自动分配工具'),
+          h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '整包文件夹 → 自动安装工具'),
           h('div', { style: { marginBottom: 8, opacity: 0.9 } },
-            '工具都在同一个文件夹（含子目录）时，填路径后点「自动分配」：会写入 toolkitDir，并按文件名匹配 nmap / nuclei / fscan 等填到下方。'),
+            '填路径后点「自动分配」：目录里已有的工具直接认，缺的从官方发布页下载、校验 SHA-256 后装进去。留空＝装到默认工具箱。'),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
             h('input', {
               className: 'rt-input', style: { flex: 1 },
-              placeholder: '例如 D:\\pentest-tools 或 /opt/toolkit',
+              placeholder: '留空＝' + ((draft && draft.toolkitDir) || defaultToolkit),
               value: folderPath,
               onChange: (e) => setFolderPath(e.target.value),
               onKeyDown: (e) => { if (e.key === 'Enter') assignFolder() },
             }),
             h('button', {
-              className: 'rt-btn rt-btn-primary', disabled: busy,
+              className: 'rt-btn rt-btn-primary', disabled: busy || jobRunning || !data,
               onClick: assignFolder,
-            }, busy ? '扫描中…' : '自动分配'))),
+            }, jobRunning ? '安装中…' : (busy ? '准备中…' : '自动分配')))),
+        job ? h('div', { className: 'rt-card', style: { margin: '0 0 8px', fontSize: 12, lineHeight: 1.6 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
+            h('span', { style: { fontWeight: 600 } }, '工具安装进度'),
+            h('span', { className: 'rt-tag' + (jobRunning ? ' rt-tag-warn' : ' rt-tag-live') },
+              jobRunning ? '进行中' : (job.state === 'complete' ? '完成' : (job.state === 'failed' ? '失败' : '部分完成'))),
+            h('span', { className: 'rt-mono', style: { fontSize: 11, opacity: 0.8 } },
+              jobRows.filter((t) => ['installed', 'existing', 'manual', 'failed'].includes(t.state)).length + '/' + tools.length)),
+          h('div', { className: 'rt-mono', style: { fontSize: 11, marginBottom: 6, opacity: 0.85 } }, job.dir || ''),
+          jobRows.map((row) => h('div', {
+            key: row.id || row.label,
+            style: { display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0' },
+          },
+            h('span', { style: { minWidth: 92 } }, row.label || row.id),
+            h('span', { className: 'rt-tag' + (row.state === 'failed' ? ' rt-tag-warn' : (row.state === 'installed' ? ' rt-tag-live' : '')) },
+              TOOL_STATE_LABEL[row.state] || row.state),
+            h('span', { style: { fontSize: 11, opacity: 0.85, flex: 1 } },
+              (row.state === 'downloading' && row.bytes
+                ? fmtBytes(row.bytes) + (row.total ? ' / ' + fmtBytes(row.total) : '')
+                : (row.message || ''))))),
+          job.state === 'partial' || job.state === 'failed'
+            ? h('div', { style: { marginTop: 6, opacity: 0.85 } }, '失败/需手动的项：按上方提示处理后，再点一次「自动分配」即可续装，已装好的不会重下。')
+            : null) : null,
         data && data.hint ? h('div', { className: 'rt-card', style: { margin: '0 0 8px', fontSize: 12, lineHeight: 1.6 } }, data.hint) : null,
         data && data.egress ? h('div', { className: 'rt-card', style: { margin: '0 0 8px', fontSize: 12, lineHeight: 1.55 } },
           h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '出网状态（借鉴 Z3r0 egress，只读）'),

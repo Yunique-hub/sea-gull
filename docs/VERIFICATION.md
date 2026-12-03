@@ -1085,3 +1085,48 @@ run `dsh plugin --profile desktop install` if its dependency is not installed
 
 - 本轮真实桌面验收覆盖启动、实际加载路径、补丁状态、面板、演练台空项目反馈和数据哈希；没有为测试额外发送模型请求，因此不把某个模型的回答质量列为发布事实。Steer/Queue 的宿主路径由 5 条专门回归覆盖。
 - 截图、配置备份和跨盘文件清单只在本地维护目录保存，不进入源码仓库。
+
+## W. 环境适配自动安装修复（2026-12-03）
+
+本节记录演练台「环境适配 → 自动分配」从“只扫描目录”改为“扫描 + 自动下载安装”的修复。现场是 Windows 桌面端、Harness 0.2.2-rc.5、海鸥 1.1.3 / dsh-purge 1.1.87；用户已把空目录 `E:\programme\dsh-purge` 填进环境适配，点击后仍显示工具 0/15。
+
+### W.1 复现与根因
+
+- 直接调用运行中的 `POST /redteam/api`，`platformAssignToolkit` 返回 `assignedCount: 0`、`scanned: 0`，配置里 `toolkitDir` 已写入但 15 个工具路径全空。
+- 根因不在扫描：客户端按钮只调用 `platformAssignToolkit`，这个 op 的语义是“在已有文件夹里认工具”，不会下载；服务端虽已有 `platformInstallToolkit` / `startToolkitInstall`，客户端从未调用。
+- 次因是空目录/空输入没有落到默认工具箱：`toolkitDirectory('')` 直接抛“请选择工具安装目录”，而面板的占位文本 `$DSH_HOME/redteam/toolkit` 不能作为绝对路径提交。
+
+### W.2 修复
+
+- 客户端「自动分配」改为调用 `platformInstallToolkit`：保留已有工具，缺失项按 `tool-releases.json` 从官方 GitHub 发布页下载、校验 SHA-256、解压并写入 `toolkitDir` / `tools`；点击后轮询 `platformToolkitInstallStatus` 显示逐工具进度，结束后刷新摘要。
+- 输入留空时优先沿用已保存的 `toolkitDir`；没有保存值则由服务端落到 `$DSH_HOME/redteam/toolkit`。`platformSummary` 新增 `defaultToolkitDir`，输入框按真实默认值提示。
+- 下载在 `HTTPS_PROXY` / `ALL_PROXY` 存在时走 curl，并读取 Windows 用户级 WinINET `ProxyEnable` / `ProxyServer`；代理失败自动直连重试，无 curl 时回退 Node fetch。校验仍是 SHA-256，代理不可信也不影响落盘完整性。
+- Nmap 与 Masscan 没有可静默解压的官方 Windows 包，仍在清单里标为“需手动”并给出处理方式；其余 13 项自动安装。
+
+### W.3 自动化结果
+
+| 验收项 | 结果 |
+|---|---|
+| `node --test tests/toolkit-install.test.mjs` | **5/5** 通过，新增“空目录使用默认工具箱并安装”用例 |
+| `cd vendor/dsh-purge && node --test` | **45/45** 通过 |
+| `node --test tests` | **178/179**；唯一失败是工作区里既有的 `src/skills/redteam/unauth-exploit.md` 本地改动重新引入字面 PHP 样例，与本次修改无关 |
+| 暂存该既有改动后单独跑 `skill-discovery.test.mjs` | **2/2** 通过 |
+| `node --check` + `scripts/build-client.mjs` | 服务端模块、演练台源码和重建后的 `client.js` 全部通过语法检查 |
+| 运行中宿主 graph / 客户端 bundle | `plugins/??dsh-purge/client.js&rev=ba58dbe18f95` 返回 **541,823 B**，包含 `platformInstallToolkit` 与「工具安装进度」；桌面面板可正常打开 |
+| `git diff --check` | 通过 |
+
+### W.4 真实安装结果
+
+在用户指定的 `E:\programme\dsh-purge` 执行真实安装（系统代理 127.0.0.1:10808）：
+
+- 13/15 可用：nuclei 3.11.1、fscan 2.2.2、gogo 2.15.0、suo5 2.2.0、frpc/frps 0.71.1、chisel 1.12.0、ffuf 2.3.0、httpx 1.12.0、dnsx 1.3.1、subfinder 2.17.0、ksubdomain 2.4.0、impacket 0.13.1；nmap 与 masscan 按设计保留手动。
+- 每个下载包的 SHA-256 均与 `tool-releases.json` 一致；`nuclei -version`、`chisel --version`、`ffuf -V`、`subfinder -version`、`ksubdomain -version`、`impacket secretsdump.py -h` 均实际执行成功，fscan/gogo/suo5 能打印用法。
+- 本机 Windows Application Control 拦截了 `frpc.exe`（“Potentially unwanted application”）；这是主机策略拦截，不是下载或校验失败，文件已落盘且哈希正确。
+- 运行中的面板 API 复查为 `found: 13 / total: 15`，`config.json` 的 13 条工具路径均指向 `E:\programme\dsh-purge`；安装前配置和每次安装前的 `config.json.bak-*` 均保留。
+
+### W.5 边界
+
+- 运行中的宿主已经重新计算 dsh-purge 的客户端 rev，并返回包含新安装代码的 bundle；桌面面板也能打开。当前没有活动项目，环境适配页的按钮点击没有在自动化里单独走一遍，因此不把“点击后进度条视觉呈现”写成已验收事实。
+- `client.js` 与 `lib/redteam/*` 已同步到 `$DSH_HOME/plugins/dsh-purge` 和 `$DSH_HOME/profiles/desktop/node_modules/dsh-purge`；重启客户端后加载的是同一份文件。
+- 未验证 nmap/masscan 的自动安装，因为官方没有可直接解压的 Windows 发布包；不把“手动”状态算作失败。
+- 未向模型发送额外请求，也不声称所有安全工具在本机都能执行；`frpc` 的拦截已单独记录。

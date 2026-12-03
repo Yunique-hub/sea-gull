@@ -3,18 +3,21 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { TOOL_CATALOG, loadPlatformConfig, savePlatformConfig, resolveTool, scanFolderForTools } from './platform-config.js';
+import { TOOL_CATALOG, defaultToolkitDir, loadPlatformConfig, savePlatformConfig, resolveTool, scanFolderForTools } from './platform-config.js';
 
 const releases = JSON.parse(fs.readFileSync(new URL('./tool-releases.json', import.meta.url), 'utf8'));
 const execute = promisify(execFile);
 const jobs = new Map();
 const jobPath = root => path.join(root, 'toolkit-install.json');
 
-export function toolkitDirectory(value) {
-  if (typeof value !== 'string' || !value.trim() || !path.isAbsolute(value.trim())) throw Error('请选择工具安装目录，必须使用绝对路径');
-  const dir = path.resolve(value.trim());
+export function toolkitDirectory(value, root) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  /* 留空即默认工具箱：用户不必先知道 $DSH_HOME 在哪。 */
+  const selected = raw || defaultToolkitDir(root);
+  if (!path.isAbsolute(selected)) throw Error('工具安装目录必须使用绝对路径');
+  const dir = path.resolve(selected);
   if (dir === path.parse(dir).root) throw Error('请选择具体文件夹，不能直接使用磁盘根目录');
   if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory()) throw Error('工具安装目录不能指向文件');
   return dir;
@@ -28,10 +31,28 @@ function pythonPath() {
   return process.platform === 'win32' ? 'python' : 'python3';
 }
 
-async function download(asset, target, fetcher, update) {
+async function download(asset, target, fetcher, update, options = {}) {
   const url = new URL(asset.url);
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || !url.pathname.includes('/releases/download/')) throw Error('下载地址不是已登记的官方发布文件');
   if (!/^[a-f0-9]{64}$/i.test(asset.sha256)) throw Error('发布文件缺少 SHA-256');
+  /* 有代理时优先走 curl：Node fetch 不读 HTTPS_PROXY，国内直连 GitHub 经常只有几十 KB/s。
+     curl 同时支持 http(s) 与 socks 代理；没有 curl 就回退到 fetch。注入 fetcher 的测试不受影响。 */
+  if (!options.injectedFetch) {
+    const proxy = proxyUrl()
+    let used
+    try {
+      used = await curlDownload(url, target, asset, update, proxy)
+    } catch (error) {
+      if (error && (error.code === 'ENOENT' || error.code === 'EACCES')) used = false
+      else if (proxy) {
+        /* 代理挂了（v2rayN 退掉但系统代理还开着）就直连再试一次。 */
+        try { used = await curlDownload(url, target, asset, update, '') } catch (directError) {
+          throw Error('下载失败（代理与直连都失败）：' + String((error && error.message) || error) + '；直连：' + String((directError && directError.message) || directError))
+        }
+      } else throw error
+    }
+    if (used !== false) return
+  }
   const response = await fetcher(url.href, { signal: AbortSignal.timeout(180000) });
   if (!response.ok) throw Error('下载失败：HTTP ' + response.status);
   const hash = createHash('sha256');
@@ -49,11 +70,87 @@ async function download(asset, target, fetcher, update) {
   if (hash.digest('hex') !== asset.sha256) throw Error('SHA-256 校验失败，未安装下载文件');
 }
 
+let proxyCache = { at: 0, value: '' };
+/** Windows 用户级代理（v2rayN/Clash 等常只写 WinINET，不写进程环境）。 */
+function systemProxy() {
+  if (process.platform !== 'win32') return '';
+  if (Date.now() - proxyCache.at < 30000) return proxyCache.value;
+  let value = '';
+  try {
+    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+    const enabled = execFileSync('reg', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    if (/ProxyEnable\s+REG_DWORD\s+0x1/i.test(enabled)) {
+      const server = execFileSync('reg', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+      const match = server.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
+      if (match) {
+        const raw = match[1].trim();
+        const byScheme = {};
+        for (const part of raw.split(';')) {
+          const at = part.indexOf('=');
+          if (at > 0) byScheme[part.slice(0, at).trim().toLowerCase()] = part.slice(at + 1).trim();
+        }
+        const host = byScheme.https || byScheme.http || raw.split(';')[0].split('=').pop();
+        if (host) value = /^[a-z][a-z0-9+.-]*:\/\//i.test(host) ? host : 'http://' + host;
+      }
+    }
+  } catch { /* 读不到就用直连 */ }
+  proxyCache = { at: Date.now(), value };
+  return value;
+}
+
+function proxyUrl() {
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy']) {
+    const value = String(process.env[key] || '').trim();
+    if (value) return value;
+  }
+  return systemProxy();
+}
+
+/** 用 curl 下载到 target；返回 false 表示本机没有 curl，由调用方回退 fetch。 */
+async function curlDownload(url, target, asset, update, proxy) {
+  const env = Object.assign({}, process.env);
+  /* 直连重试时必须清掉父进程代理变量，否则 curl 仍会走那个坏代理。 */
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy']) delete env[key];
+  if (proxy) {
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) env[key] = proxy;
+  }
+  update(0, asset.size || null);
+  try {
+    await execute('curl', [
+      '-L', '--fail', '--silent', '--show-error', '--max-time', '900',
+      '--retry', '2', '--retry-delay', '2', '-o', target, url.href,
+    ], { windowsHide: true, timeout: 910000, maxBuffer: 1024 * 1024, env });
+  } catch (error) {
+    await fsp.rm(target, { force: true }).catch(() => {});
+    if (error && (error.code === 'ENOENT' || error.code === 'EACCES')) throw error;
+    const detail = String((error && error.stderr) || (error && error.message) || error).trim();
+    throw Error('下载失败：' + detail.slice(0, 300));
+  }
+  const stat = await fsp.stat(target);
+  if (stat.size > Math.min(512 * 1024 ** 2, asset.size || 512 * 1024 ** 2)) {
+    await fsp.rm(target, { force: true }).catch(() => {});
+    throw Error('下载文件超出预期大小');
+  }
+  update(stat.size, asset.size || null);
+  const hash = createHash('sha256');
+  await new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(target);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', resolve);
+  });
+  if (hash.digest('hex') !== asset.sha256) {
+    await fsp.rm(target, { force: true }).catch(() => {});
+    throw Error('SHA-256 校验失败，未安装下载文件');
+  }
+}
+
 export async function installToolkit(directory, root, options = {}) {
-  const dir = toolkitDirectory(directory);
+  const dir = toolkitDirectory(directory, root);
   await fsp.mkdir(dir, { recursive: true });
   const state = options.state || { id: randomUUID(), dir, state: 'running', tools: [], startedAt: new Date().toISOString() };
   const catalogue = options.releases || releases;
+  const catalog = Array.isArray(options.catalog) && options.catalog.length ? options.catalog : TOOL_CATALOG;
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const run = options.execute || execute;
@@ -65,7 +162,7 @@ export async function installToolkit(directory, root, options = {}) {
   const save = () => savePlatformConfig({ toolkitDir: dir, tools, binDirs, envAdaptConfigured: true, envAdaptSkip: false }, root);
   if (fs.existsSync(path.join(root, 'config.json'))) await fsp.copyFile(path.join(root, 'config.json'), path.join(root, 'config.json.bak-' + state.id), fs.constants.COPYFILE_EXCL);
   save();
-  for (const tool of TOOL_CATALOG) {
+  for (const tool of catalog) {
     const row = { id: tool.id, label: tool.label, state: 'checking' };
     state.tools.push(row);
     let staging;
@@ -90,7 +187,7 @@ export async function installToolkit(directory, root, options = {}) {
       const release = catalogue[tool.id];
       const asset = release?.assets?.[platform + '-' + arch];
       if (!asset) {
-        Object.assign(row, { state: 'manual', message: tool.id === 'nmap' ? 'Nmap 官方 Windows 安装包含驱动，请用官方安装器安装后重新扫描目录：https://nmap.org/download.html' : tool.id === 'masscan' ? 'Masscan 官方未提供此平台的现成发布文件，请放入已安装或自行编译的程序后重新扫描' : '此系统和架构没有已登记的官方发布文件' });
+        Object.assign(row, { state: 'manual', message: tool.id === 'nmap' ? 'Nmap 官方 Windows 安装包带 Npcap 驱动，不能直接解压到工具箱：请运行官方安装器，或把 nmap.exe 放进该目录后重新点「自动分配」' : tool.id === 'masscan' ? 'Masscan 官方未提供此平台的现成发布文件：请放入已安装或自行编译的程序后重新点「自动分配」' : '此系统和架构没有已登记的官方发布文件' });
         continue;
       }
       const group = tool.id === 'frpc' || tool.id === 'frps' ? 'frp' : tool.id;
@@ -104,7 +201,7 @@ export async function installToolkit(directory, root, options = {}) {
       staging = await fsp.mkdtemp(path.join(dir, '.seagull-install-'));
       const downloaded = path.join(staging, 'download');
       row.state = 'downloading'; row.message = '下载官方 ' + release.version + '，并校验 SHA-256';
-      await download(asset, downloaded, options.fetch || fetch, (bytes, total) => Object.assign(row, { bytes, total }));
+      await download(asset, downloaded, options.fetch || fetch, (bytes, total) => Object.assign(row, { bytes, total }), { injectedFetch: !!options.fetch });
       const content = path.join(staging, 'content');
       await fsp.mkdir(content);
       if (/\.(zip|tar\.gz|tgz)$/i.test(new URL(asset.url).pathname)) {
@@ -138,7 +235,7 @@ export function toolkitInstallStatus(root) {
 }
 
 export function startToolkitInstall(directory, root) {
-  const dir = toolkitDirectory(directory);
+  const dir = toolkitDirectory(directory, root);
   const prior = jobs.get(root);
   if (prior?.state === 'running') return { ok: false, error: '已有工具安装任务正在运行', job: prior };
   const state = { id: randomUUID(), dir, state: 'running', tools: [], startedAt: new Date().toISOString() };

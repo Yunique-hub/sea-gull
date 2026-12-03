@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { installToolkit, toolkitDirectory } from '../vendor/dsh-purge/lib/redteam/tool-installer.js';
-import { TOOL_CATALOG, savePlatformConfig, loadPlatformConfig } from '../vendor/dsh-purge/lib/redteam/platform-config.js';
+import { TOOL_CATALOG, defaultToolkitDir, savePlatformConfig, loadPlatformConfig } from '../vendor/dsh-purge/lib/redteam/platform-config.js';
 import { resolvePython } from './python-exec.mjs';
 const python = resolvePython();
 function fixture(t) {
@@ -41,6 +41,25 @@ test('corrupt official download is rejected, leaves existing files and cleans on
   assert.match(r.tools.find(t => t.id === 'gogo').message, /SHA-256/);
   assert.ok(fs.existsSync(path.join(f.dir, 'nmap.exe'))); assert.ok(!fs.existsSync(path.join(f.dir, 'gogo-2.15.0')));
   assert.ok(!fs.readdirSync(f.dir).some(n => n.startsWith('.seagull-install-')));
+});
+test('empty install directory falls back to the default toolkit and installs there', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'seagull-default-toolkit-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, 'config');
+  const body = Buffer.from('default toolkit binary');
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  const releases = { nuclei: { version: 'v3.11.1', assets: { 'win32-x64': { url: 'https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei.exe', sha256, size: body.length } } } };
+  const result = await installToolkit('', root, {
+    releases, catalog: TOOL_CATALOG.filter(t => t.id === 'nuclei'),
+    platform: 'win32', arch: 'x64', fetch: async () => new Response(body),
+  });
+  const expected = defaultToolkitDir(root);
+  assert.equal(result.state, 'complete', JSON.stringify(result));
+  assert.equal(result.dir, expected);
+  assert.equal(toolkitDirectory('', root), expected);
+  assert.equal(loadPlatformConfig(root).toolkitDir, expected);
+  assert.ok(loadPlatformConfig(root).tools.nuclei.startsWith(expected));
+  assert.deepEqual(fs.readFileSync(loadPlatformConfig(root).tools.nuclei), body);
 });
 test('directory validation rejects relative paths and drive roots', () => {
   assert.throws(() => toolkitDirectory('relative')); assert.throws(() => toolkitDirectory(path.parse(process.cwd()).root));
