@@ -29,7 +29,13 @@ function isRealBash(candidate) {
 }
 
 export function resolveBash() {
-  if (process.platform !== 'win32') return 'bash';
+  if (process.platform !== 'win32') {
+    /* tests/run-bash.sh 把 SEAGULL_BASH 当唯一候选；返回相对名会让它找不到自己。 */
+    for (const candidate of ['/usr/bin/bash', '/bin/bash']) {
+      if (isRealBash(candidate)) return candidate;
+    }
+    return null;
+  }
   const candidates = [
     process.env.SEAGULL_BASH,
     path.join(process.env.ProgramFiles || '', 'Git', 'bin', 'bash.exe'),
