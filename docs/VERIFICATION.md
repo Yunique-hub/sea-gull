@@ -1112,7 +1112,8 @@ run `dsh plugin --profile desktop install` if its dependency is not installed
 | `node --test tests` | **178/179**；唯一失败是工作区里既有的 `src/skills/redteam/unauth-exploit.md` 本地改动重新引入字面 PHP 样例，与本次修改无关 |
 | 暂存该既有改动后单独跑 `skill-discovery.test.mjs` | **2/2** 通过 |
 | `node --check` + `scripts/build-client.mjs` | 服务端模块、演练台源码和重建后的 `client.js` 全部通过语法检查 |
-| 运行中宿主 graph / 客户端 bundle | `plugins/??dsh-purge/client.js&rev=ba58dbe18f95` 返回 **541,823 B**，包含 `platformInstallToolkit` 与「工具安装进度」；桌面面板可正常打开 |
+| 运行中宿主 graph / 客户端 bundle | `plugins/??dsh-purge/client.js&rev=ba58dbe18f95` 返回 **541,823 B**，包含 `platformInstallToolkit` 与「工具安装进度」 |
+| 真实桌面点击 | 重启后打开 dsh-purge → 演练台 → 环境适配，显示「工具 13/15」；点「自动分配」返回「安装结束：新增 0，已有 13，需手动 2，失败 0。当前可用 13/15」 |
 | `git diff --check` | 通过 |
 
 ### W.4 真实安装结果
@@ -1126,7 +1127,7 @@ run `dsh plugin --profile desktop install` if its dependency is not installed
 
 ### W.5 边界
 
-- 运行中的宿主已经重新计算 dsh-purge 的客户端 rev，并返回包含新安装代码的 bundle；桌面面板也能打开。当前没有活动项目，环境适配页的按钮点击没有在自动化里单独走一遍，因此不把“点击后进度条视觉呈现”写成已验收事实。
-- `client.js` 与 `lib/redteam/*` 已同步到 `$DSH_HOME/plugins/dsh-purge` 和 `$DSH_HOME/profiles/desktop/node_modules/dsh-purge`；重启客户端后加载的是同一份文件。
+- 真实桌面点击已覆盖「打开演练台 → 环境适配 → 自动分配 → 完成摘要」；截图保存在本地维护目录，不进入仓库。重启后的面板实际显示「工具 13/15」，摘要为「新增 0，已有 13，需手动 2，失败 0」。
+- `client.js` 与 `lib/redteam/*` 已同步到 `$DSH_HOME/plugins/dsh-purge` 和 `$DSH_HOME/profiles/desktop/node_modules/dsh-purge`；桌面客户端重启后加载的是同一份文件。
 - 未验证 nmap/masscan 的自动安装，因为官方没有可直接解压的 Windows 发布包；不把“手动”状态算作失败。
 - 未向模型发送额外请求，也不声称所有安全工具在本机都能执行；`frpc` 的拦截已单独记录。
