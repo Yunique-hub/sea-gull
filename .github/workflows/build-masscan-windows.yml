@@ -1,0 +1,40 @@
+name: build-masscan-windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build pinned masscan Windows binary
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            make
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build masscan
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          git clone https://github.com/SwampSec/masscan-windows.git masscan
+          cd masscan
+          git checkout b1259cf3e09ea0cda62ff88e3bbdda54c7e7ec27
+          make -j4
+          ls -l bin/masscan.exe
+          ./bin/masscan.exe --version || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: masscan-windows-x64
+          path: masscan/bin/masscan.exe
+          if-no-files-found: error
