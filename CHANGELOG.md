@@ -11,6 +11,7 @@
 - 安装目录留空时使用默认工具箱 `$DSH_HOME/redteam/toolkit`；已保存过 `toolkitDir` 时沿用当前工具箱。`platformSummary` 同时返回 `defaultToolkitDir`，面板不再把 `$DSH_HOME` 当占位文本直接发起请求。
 - 工具下载在配置了 `HTTPS_PROXY` / `ALL_PROXY` 时走 curl，并读取 Windows 用户级 WinINET 代理；代理不可用时自动回退直连，本机无 curl 时回退 Node fetch。代理只影响本次安装下载，不修改系统网络设置。
 - Nmap 使用官方 7.92 Windows 便携 zip（官方最后一个 Windows zip，SHA-256 与 nmap.org digest 一致）；Masscan 由本仓库 GitHub Actions 从 `SwampSec/masscan-windows` 固定提交构建并以 release 资产发布。Windows x64 上 15 项均可自动安装；Masscan 实际扫描仍需 Npcap/WinPcap，安装结果与面板提示会明确说明。
+- 记录 Windows Defender 对随包 `scripts/redteam-setup.sh` 的 `HackTool:Linux/RedTeamToolkit!AMTB` 误报；安装器不自动修改安全设置，必要时由管理员把工具目录和插件目录加入排除。
 
 ## [1.1.3] - 2026-11-25
 

@@ -1151,7 +1151,7 @@ W 节留下了两个“需手动”项：Nmap 与 Masscan。X 节把这两项补
 | `node --test tests/toolkit-install.test.mjs` | **6/6** 通过，新增“Nmap 官方 zip URL 被接受并解压”用例 |
 | `cd vendor/dsh-purge && node --test` | **45/45** 通过 |
 | GitHub Actions 构建 Masscan | 运行 `48315869053` 成功；下载产物复查 SHA-256 与 release 资产一致 |
-| 干净检出全量测试 | **179/179** 通过（Node 24；CI 使用 Node 22） |
+| 干净检出全量测试 | **180/180** 通过（GitHub Actions Ubuntu/Windows；本地流程见 X.4） |
 | `verify.ps1` | **24/24** 通过 |
 
 ### X.3 真机安装结果
@@ -1168,3 +1168,4 @@ W 节留下了两个“需手动”项：Nmap 与 Masscan。X 节把这两项补
 - Nmap 7.92 是官方最后一个 Windows zip，32 位二进制，能在 x64 Windows 运行；不把“最新版安装器”静默执行，因为那会安装 Npcap 驱动并需要管理员权限。
 - Masscan 二进制是社区 fork 的源码构建，不是官方 release；固定提交、构建 workflow、release URL 和 SHA-256 都写入仓库，便于复核。扫描仍依赖 Npcap/WinPcap，本轮没有自动安装驱动。
 - 新版服务端代码需要重启客户端才会加载；本机配置已经是 15/15，重启前后都能在配置摘要里看到。真实桌面截图的 13/15 是修复前状态，15/15 由面板 API 与配置路径复查确认。
+- Windows Defender 会把随包的 `scripts/redteam-setup.sh` 识别为 `HackTool:Linux/RedTeamToolkit!AMTB`；这是红队环境安装脚本的误报。2026-12-09 21:52–21:55 的告警路径全部是测试产生的临时副本（`%TEMP%\sea-gull-*`、`seagull-*`），已在验证后清理；`E:\programme\dsh-purge` 下的 `nmap.exe` / `masscan.exe` 未被隔离，`--version` 均可执行。本轮没有自动修改 Defender 设置；需要长期免打扰时，由管理员按需把工具目录、插件目录和 `$DSH_HOME\redteam` 加入排除。
