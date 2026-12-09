@@ -329,6 +329,14 @@ export function platformSummary(root) {
   const nuclei = nucleiTemplatesDirOf(cfg, root)
     || (existsSync(join(toolkit, 'nuclei-templates')) ? join(toolkit, 'nuclei-templates') : null)
   const adapt = envAdaptStatus(root)
+  const baseHint = adapt.kali
+    ? "已检测到 Kali。系统包按发行版文件名认：impacket-secretsdump、httpx-toolkit（不把 Python 的 /usr/bin/httpx 当成扫描器）。fscan、gogo、suo5、frp、chisel、dnsx、subfinder、ksubdomain 不是 Kali 自带命令，没放进 /usr/bin 或 ~/go/bin 就会显示未找到。"
+    : (win
+      ? "当前按 Windows 适配：在 Kali 虚拟机里跑，或在本页填安装路径后点「自动分配」自动下载安装。出网代理见下方「出网状态」。"
+      : "当前按 Linux 适配：用 setup.sh 安装工具包，或在本页填安装路径后点「自动分配」自动下载安装。出网代理见下方「出网状态」。")
+  const npcapHint = win && tools.some((t) => t.id === 'masscan' && t.path) && !npcapInstalled()
+    ? " Masscan 已安装，但 Windows 扫描还需要 Npcap/WinPcap 驱动；Nmap 可先用 -sT 连接扫描。"
+    : ""
   return {
     ok: true,
     config: cfg,
@@ -349,11 +357,8 @@ export function platformSummary(root) {
       items: tools,
     },
     adapt,
-    hint: adapt.kali
-      ? "已检测到 Kali。系统包按发行版文件名认：impacket-secretsdump、httpx-toolkit（不把 Python 的 /usr/bin/httpx 当成扫描器）。fscan、gogo、suo5、frp、chisel、dnsx、subfinder、ksubdomain 不是 Kali 自带命令，没放进 /usr/bin 或 ~/go/bin 就会显示未找到。"
-      : (win
-        ? "当前按 Windows 适配：在 Kali 虚拟机里跑，或在本页填安装路径后点「自动分配」自动下载安装。出网代理见下方「出网状态」。"
-        : "当前按 Linux 适配：用 setup.sh 安装工具包，或在本页填安装路径后点「自动分配」自动下载安装。出网代理见下方「出网状态」。"),
+    npcapInstalled: npcapInstalled(),
+    hint: baseHint + npcapHint,
     egress: {
       http_proxy: process.env.HTTP_PROXY || process.env.http_proxy || '',
       https_proxy: process.env.HTTPS_PROXY || process.env.https_proxy || '',
@@ -362,6 +367,18 @@ export function platformSummary(root) {
       note: "只读进程环境；改系统/终端代理后需重启宿主。命令级代理请用技能 cn-proxy-pool，不改本机网络配置。",
     },
   }
+}
+
+/** Windows 上 Npcap/WinPcap 的 Packet.dll 是否可用（masscan 扫描依赖）。 */
+export function npcapInstalled() {
+  if (osPlatform() !== 'win32') return true;
+  const root = process.env.SystemRoot || 'C:\\Windows';
+  return [
+    join(root, 'System32', 'Npcap', 'Packet.dll'),
+    join(root, 'System32', 'Packet.dll'),
+    join(root, 'SysWOW64', 'Npcap', 'Packet.dll'),
+    join(root, 'SysWOW64', 'Packet.dll'),
+  ].some((file) => existsSync(file));
 }
 
 /** 探测本机是否 Kali / 同系演练发行版。 */
@@ -606,6 +623,7 @@ export default {
   toolkitDirOf,
   nucleiTemplatesDirOf,
   detectKali,
+  npcapInstalled,
   scanFolderForTools,
   assignToolkitFolder,
   envAdaptStatus,

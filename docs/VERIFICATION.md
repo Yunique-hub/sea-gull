@@ -1131,3 +1131,40 @@ run `dsh plugin --profile desktop install` if its dependency is not installed
 - `client.js` 与 `lib/redteam/*` 已同步到 `$DSH_HOME/plugins/dsh-purge` 和 `$DSH_HOME/profiles/desktop/node_modules/dsh-purge`；桌面客户端重启后加载的是同一份文件。
 - 未验证 nmap/masscan 的自动安装，因为官方没有可直接解压的 Windows 发布包；不把“手动”状态算作失败。
 - 未向模型发送额外请求，也不声称所有安全工具在本机都能执行；`frpc` 的拦截已单独记录。
+
+## X. Nmap / Masscan 自动安装补齐（2026-12-09）
+
+W 节留下了两个“需手动”项：Nmap 与 Masscan。X 节把这两项补进自动安装链路，并处理 Masscan 的 Windows 驱动依赖提示。
+
+### X.1 修复
+
+- `tool-releases.json` 新增 Nmap：官方 `https://nmap.org/dist/nmap-7.92-win32.zip`，22,892,266 B，SHA-256 `B54C54D4B478CAD19567A504C7C6B7230DFD80ACD881DC2E9015A628A3EFA71E`，与 nmap.org 的官方 digest 文件一致。Nmap 官方从 7.92 之后不再提供 Windows zip，只提供带 Npcap 的自安装器；这里选最后一个官方便携 zip，避免静默运行安装器。
+- `tool-releases.json` 新增 Masscan：官方仓库没有 Windows 资产，因此由 `.github/workflows/build-masscan-windows.yml` 在 Windows runner 上用 MSYS2 UCRT64 构建 `SwampSec/masscan-windows` 的固定提交 `b1259cf3e09ea0cda62ff88e3bbdda54c7e7ec27`，产物作为本仓库 release 资产 `masscan-1.3.9-integration-win64/masscan.exe` 发布；2,191,242 B，SHA-256 `16DED797ADBF24A5D33E4A89BF928FCA3F7F31EC21172C99C531F0CB194ECD55`。
+- 下载白名单从“仅 GitHub releases”扩展到 `nmap.org/dist/nmap-*-win32.zip`；Masscan 资产仍走 GitHub release 路径。
+- 安装结果的 Masscan 行会检测 `Packet.dll`（Npcap/WinPcap）；缺失时提示“已安装；Windows 扫描需要 Npcap/WinPcap 驱动”。`platformSummary` 也返回 `npcapInstalled` 并在 Windows hint 里补同样提示。
+- 非 Windows 平台仍保持通用“无已登记发布文件”手动提示，不再显示 Windows 专用文案。
+
+### X.2 自动化结果
+
+| 验收项 | 结果 |
+|---|---|
+| `node --test tests/toolkit-install.test.mjs` | **6/6** 通过，新增“Nmap 官方 zip URL 被接受并解压”用例 |
+| `cd vendor/dsh-purge && node --test` | **45/45** 通过 |
+| GitHub Actions 构建 Masscan | 运行 `48315869053` 成功；下载产物复查 SHA-256 与 release 资产一致 |
+| 干净检出全量测试 | **179/179** 通过（Node 24；CI 使用 Node 22） |
+| `verify.ps1` | **24/24** 通过 |
+
+### X.3 真机安装结果
+
+在 `E:\programme\dsh-purge` 追加安装 Nmap 与 Masscan：
+
+- 运行中的面板 API 从 13/15 变为 **15/15**；`config.json` 中 `nmap` 指向 `nmap-7.92\nmap-7.92\nmap.exe`，`masscan` 指向 `masscan-1.3.9-integration\masscan.exe`。
+- `nmap --version` 输出 Nmap 7.92；`nmap -sT -Pn -p 51311 127.0.0.1` 在未安装 Npcap 的本机仍能完成 connect 扫描（仅提示 Npcap 函数不完整）。
+- `masscan --version` 输出 `1.3.9-integration`（Windows x64）；实际扫描因本机没有 `Packet.dll` 报 `Packet.dll: not found / HINT: you must install either WinPcap or Npcap`，与安装器的提示一致。
+- 其余 13 项保留原路径，未重复下载；安装前的 `config.json.bak-*` 保留。
+
+### X.4 边界
+
+- Nmap 7.92 是官方最后一个 Windows zip，32 位二进制，能在 x64 Windows 运行；不把“最新版安装器”静默执行，因为那会安装 Npcap 驱动并需要管理员权限。
+- Masscan 二进制是社区 fork 的源码构建，不是官方 release；固定提交、构建 workflow、release URL 和 SHA-256 都写入仓库，便于复核。扫描仍依赖 Npcap/WinPcap，本轮没有自动安装驱动。
+- 新版服务端代码需要重启客户端才会加载；本机配置已经是 15/15，重启前后都能在配置摘要里看到。真实桌面截图的 13/15 是修复前状态，15/15 由面板 API 与配置路径复查确认。

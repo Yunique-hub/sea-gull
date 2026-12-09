@@ -61,6 +61,23 @@ test('empty install directory falls back to the default toolkit and installs the
   assert.ok(loadPlatformConfig(root).tools.nuclei.startsWith(expected));
   assert.deepEqual(fs.readFileSync(loadPlatformConfig(root).tools.nuclei), body);
 });
+test('official Nmap zip URL is accepted and extracted', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'seagull-nmap-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, 'config'), dir = path.join(base, 'tools');
+  const zip = path.join(base, 'nmap.zip');
+  const make = spawnSync(python.command, [...python.args, '-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("nmap-7.92/nmap.exe",b"nmap fixture"); z.close()', zip]);
+  assert.equal(make.status, 0);
+  const body = fs.readFileSync(zip), sha256 = createHash('sha256').update(body).digest('hex');
+  const releases = { nmap: { version: 'v7.92', assets: { 'win32-x64': { url: 'https://nmap.org/dist/nmap-7.92-win32.zip', sha256, size: body.length } } } };
+  const result = await installToolkit(dir, root, {
+    releases, catalog: TOOL_CATALOG.filter(t => t.id === 'nmap'),
+    platform: 'win32', arch: 'x64', fetch: async () => new Response(body),
+  });
+  assert.equal(result.state, 'complete', JSON.stringify(result));
+  assert.match(loadPlatformConfig(root).tools.nmap, /nmap-7\.92[\\/]nmap\.exe$/);
+  assert.ok(fs.existsSync(loadPlatformConfig(root).tools.nmap));
+});
 test('directory validation rejects relative paths and drive roots', () => {
   assert.throws(() => toolkitDirectory('relative')); assert.throws(() => toolkitDirectory(path.parse(process.cwd()).root));
 });

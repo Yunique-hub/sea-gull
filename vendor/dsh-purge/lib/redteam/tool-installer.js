@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { TOOL_CATALOG, defaultToolkitDir, loadPlatformConfig, savePlatformConfig, resolveTool, scanFolderForTools } from './platform-config.js';
+import { TOOL_CATALOG, defaultToolkitDir, loadPlatformConfig, npcapInstalled, savePlatformConfig, resolveTool, scanFolderForTools } from './platform-config.js';
 
 const releases = JSON.parse(fs.readFileSync(new URL('./tool-releases.json', import.meta.url), 'utf8'));
 const execute = promisify(execFile);
@@ -24,6 +24,7 @@ export function toolkitDirectory(value, root) {
 }
 
 function pythonPath() {
+  if (process.env.SEAGULL_PYTHON && fs.existsSync(process.env.SEAGULL_PYTHON)) return process.env.SEAGULL_PYTHON;
   for (const candidate of [
     path.join(path.dirname(process.execPath), 'resources/runtime/primary-runtime/dependencies/python/python.exe'),
     path.resolve(path.dirname(process.execPath), '../../python/python.exe'),
@@ -33,7 +34,10 @@ function pythonPath() {
 
 async function download(asset, target, fetcher, update, options = {}) {
   const url = new URL(asset.url);
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || !url.pathname.includes('/releases/download/')) throw Error('下载地址不是已登记的官方发布文件');
+  /* GitHub releases + Nmap 官方 dist 目录；其它地址一律拒绝。 */
+  const registered = (url.hostname === 'github.com' && url.pathname.includes('/releases/download/'))
+    || (url.hostname === 'nmap.org' && /^\/dist\/nmap-[\d.]+-win32\.zip$/.test(url.pathname));
+  if (url.protocol !== 'https:' || !registered) throw Error('下载地址不是已登记的官方发布文件');
   if (!/^[a-f0-9]{64}$/i.test(asset.sha256)) throw Error('发布文件缺少 SHA-256');
   /* 有代理时优先走 curl：Node fetch 不读 HTTPS_PROXY，国内直连 GitHub 经常只有几十 KB/s。
      curl 同时支持 http(s) 与 socks 代理；没有 curl 就回退到 fetch。注入 fetcher 的测试不受影响。 */
@@ -187,7 +191,7 @@ export async function installToolkit(directory, root, options = {}) {
       const release = catalogue[tool.id];
       const asset = release?.assets?.[platform + '-' + arch];
       if (!asset) {
-        Object.assign(row, { state: 'manual', message: tool.id === 'nmap' ? 'Nmap 官方 Windows 安装包带 Npcap 驱动，不能直接解压到工具箱：请运行官方安装器，或把 nmap.exe 放进该目录后重新点「自动分配」' : tool.id === 'masscan' ? 'Masscan 官方未提供此平台的现成发布文件：请放入已安装或自行编译的程序后重新点「自动分配」' : '此系统和架构没有已登记的官方发布文件' });
+        Object.assign(row, { state: 'manual', message: '此系统和架构没有已登记的官方发布文件；把程序放进安装目录后重新点「自动分配」' });
         continue;
       }
       const group = tool.id === 'frpc' || tool.id === 'frps' ? 'frp' : tool.id;
@@ -214,7 +218,13 @@ export async function installToolkit(directory, root, options = {}) {
       await fsp.rename(content, destination);
       for (const [id, file] of Object.entries(found.assigned)) tools[id] = path.join(destination, path.relative(content, file));
       await fsp.writeFile(path.join(destination, 'seagull-install.json'), JSON.stringify({ tool: group, version: release.version, source: asset.url, sha256: asset.sha256 }, null, 2));
-      Object.assign(row, { state: 'installed', path: tools[tool.id], message: '已安装、校验并配置' });
+      Object.assign(row, {
+        state: 'installed',
+        path: tools[tool.id],
+        message: tool.id === 'masscan' && platform === 'win32' && !npcapInstalled()
+          ? '已安装；Windows 扫描需要 Npcap/WinPcap 驱动'
+          : '已安装、校验并配置',
+      });
       save();
     } catch (error) { Object.assign(row, { state: 'failed', message: String(error.message || error) }); }
     finally {

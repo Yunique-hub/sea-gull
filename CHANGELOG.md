@@ -10,7 +10,7 @@
 - 演练台「环境适配 → 自动分配」不再只做目录扫描：现在会保留已有工具，并从官方 GitHub 发布页下载缺失项、校验 SHA-256、解压后写入 `toolkitDir` 和逐工具路径；点击后显示后台安装进度，结束后自动刷新「工具 N/15」。
 - 安装目录留空时使用默认工具箱 `$DSH_HOME/redteam/toolkit`；已保存过 `toolkitDir` 时沿用当前工具箱。`platformSummary` 同时返回 `defaultToolkitDir`，面板不再把 `$DSH_HOME` 当占位文本直接发起请求。
 - 工具下载在配置了 `HTTPS_PROXY` / `ALL_PROXY` 时走 curl，并读取 Windows 用户级 WinINET 代理；代理不可用时自动回退直连，本机无 curl 时回退 Node fetch。代理只影响本次安装下载，不修改系统网络设置。
-- Nmap（官方 Windows 包带 Npcap 驱动）和 Masscan（官方无 Windows 现成发布文件）保留手动安装，并在进度清单里显示具体处理方式；其余 13 项在 Windows x64 上可一次自动装好。
+- Nmap 使用官方 7.92 Windows 便携 zip（官方最后一个 Windows zip，SHA-256 与 nmap.org digest 一致）；Masscan 由本仓库 GitHub Actions 从 `SwampSec/masscan-windows` 固定提交构建并以 release 资产发布。Windows x64 上 15 项均可自动安装；Masscan 实际扫描仍需 Npcap/WinPcap，安装结果与面板提示会明确说明。
 
 ## [1.1.3] - 2026-11-25
 

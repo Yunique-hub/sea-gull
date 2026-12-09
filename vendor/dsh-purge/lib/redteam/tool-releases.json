@@ -1,4 +1,24 @@
 {
+  "nmap": {
+    "version": "v7.92",
+    "assets": {
+      "win32-x64": {
+        "url": "https://nmap.org/dist/nmap-7.92-win32.zip",
+        "sha256": "b54c54d4b478cad19567a504c7c6b7230dfd80acd881dc2e9015a628a3efa71e",
+        "size": 22892266
+      }
+    }
+  },
+  "masscan": {
+    "version": "v1.3.9-integration",
+    "assets": {
+      "win32-x64": {
+        "url": "https://github.com/Yunique-hub/sea-gull/releases/download/masscan-1.3.9-integration-win64/masscan.exe",
+        "sha256": "16ded797adbf24a5d33e4a89bf928fca3f7f31ec21172c99c531f0cb194ecd55",
+        "size": 2191242
+      }
+    }
+  },
   "nuclei": {
     "version": "v3.11.1",
     "assets": {
